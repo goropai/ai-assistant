@@ -29,6 +29,7 @@ class ModelCommandsTest {
         if (EventParser.parse(command, System.currentTimeMillis()) != null) return true
         if (NightCommands.parse(command) != null) return true
         if (GuardCommands.parse(command) == true) return true // лише ввімкнути
+        if (com.speedy.assistant.school.MusicCommands.isProgress(command)) return true
         if (SchoolCommands.parse(command) != null) return true
         if (com.speedy.assistant.brushing.BrushCommands.parse(command) != null) return true
         if (News.isRequest(command)) return true
@@ -67,7 +68,7 @@ class ModelCommandsTest {
             "послухай уночі чи я хроплю", "чи я хропів", "увімкни запис хропіння",
             "знайди на ютубі мультики про котів",
             "урок математики", "урок логіки", "урок про навколишній світ", "математика англійською",
-            "урок української мови", "урок історії", "урок математики для Ліни",
+            "урок української мови", "урок історії", "урок математики для Ліни", "урок музики", "мій прогрес у музиці",
             "огляд новин", "скасуй нагадування", "яке повітря", "де ти", "вартуй",
             "де мої окуляри", "що змінилось у кімнаті",
             "увімкни Лампа кухня", "вимкни Розетка чайник", "яскравість 30 відсотків Лампа кухня", "закрий Штори спальня", "що вдома",

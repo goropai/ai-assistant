@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.io.File
 
 /** Предмети "школи Спіді" — для дитини (дорослі основи знають). */
-enum class Subject(val code: String, val ua: String, val about: String) {
+enum class Subject(val code: String, val ua: String, val about: String, val maxLevel: Int = 10) {
     MATH("math", "математика", "лічба, додавання й віднімання, порівняння, задачі на кмітливість з числами"),
     LOGIC("logic", "логіка", "закономірності, зайве в ряду, що спільного, прості логічні задачі й загадки"),
     WORLD("world", "навколишній світ", "тварини, рослини, пори року, тіло людини, безпека, як влаштовані речі"),
@@ -19,7 +19,9 @@ enum class Subject(val code: String, val ua: String, val about: String) {
     HISTORY("history", "історія", "історія України і світу простими словами: як жили люди раніше, видатні люди, події, винаходи, символи"),
     MATH_EN("math_en", "математика англійською", "лічба й прості приклади англійською: питання англійською, відповідь числом англійською"),
     /** Письмо — без моделі: обвести пальцем обрис фігури, цифри чи літери (див. WritingLesson). */
-    WRITING("writing", "письмо", "обвести пальцем фігури, цифри й літери");
+    WRITING("writing", "письмо", "обвести пальцем фігури, цифри й літери", maxLevel = 4),
+    /** Музика: рівень — номер уроку (див. MusicLesson), далі за курс — без межі. */
+    MUSIC("music", "музика", "гра на клавішах і нотна грамота", maxLevel = 10_000);
 
     companion object {
         fun of(code: String) = entries.firstOrNull { it.code == code }
@@ -51,6 +53,7 @@ object SchoolCommands {
             world.containsMatchIn(t) -> Subject.WORLD
             ukrainian.containsMatchIn(t) -> Subject.UKRAINIAN
             history.containsMatchIn(t) -> Subject.HISTORY
+            MusicCommands.isLesson(t) -> Subject.MUSIC
             math.containsMatchIn(t) -> Subject.MATH
             else -> null
         }
@@ -158,16 +161,56 @@ class SchoolProgress(private val file: File?) {
         }
     }
 
+    /** Теми останніх уроків. */
+    @Synchronized
+    fun topics(name: String, s: Subject): List<String> =
+        subject(name, s).optJSONArray("lessons")?.let { l -> (0 until l.length()).map { l.getJSONObject(it).optString("topic") } }.orEmpty()
+
+    /** Помилки кількох останніх уроків, без повторів; найсвіжіші — першими. */
+    @Synchronized
+    fun recentMistakes(name: String, s: Subject, lessons: Int = 4): List<String> {
+        val all = subject(name, s).optJSONArray("lessons") ?: return emptyList()
+        return (all.length() - 1 downTo maxOf(0, all.length() - lessons)).flatMap { i ->
+            all.getJSONObject(i).optJSONArray("mistakes")?.let { m -> (0 until m.length()).map { m.getString(it) } }.orEmpty()
+        }.distinct()
+    }
+
+    /** Скільки уроків пройдено загалом (список останніх — обмежений). */
+    @Synchronized
+    fun lessonsDone(name: String, s: Subject): Int = subject(name, s).let { it.optInt("count", it.optJSONArray("lessons")?.length() ?: 0) }
+
+    /** Теми для повторення (без останньої): спершу ті, де були помилки, далі — випадкові. */
+    @Synchronized
+    fun reviewTopics(name: String, s: Subject, max: Int, random: kotlin.random.Random = kotlin.random.Random): List<String> {
+        val lessons = subject(name, s).optJSONArray("lessons") ?: return emptyList()
+        val old = (0 until lessons.length() - 1).map { lessons.getJSONObject(it) }.shuffled(random)
+        return old.sortedBy { if (it.optInt("score") < it.optInt("total")) 0 else 1 }.map { l ->
+            val mistakes = l.optJSONArray("mistakes")?.let { m -> (0 until m.length()).map { m.getString(it) } }.orEmpty()
+            l.optString("topic") + if (mistakes.isNotEmpty()) " (помилки: ${mistakes.joinToString("; ")})" else ""
+        }.distinct().take(max)
+    }
+
+    /** Незакінчений урок (щоб продовжити); null — немає. */
+    @Synchronized
+    fun draft(name: String, s: Subject): JSONObject? = subject(name, s).optJSONObject("draft")
+
+    @Synchronized
+    fun saveDraft(name: String, s: Subject, draft: JSONObject?) {
+        subject(name, s).put("draft", draft) // null — прибрати
+        file?.writeTextAtomic(root.toString())
+    }
+
     /** Урок скінчився: ≥ 80% — рівень вище, < 40% — нижче. Повертає новий рівень. */
     @Synchronized
     fun finish(name: String, s: Subject, topic: String, score: Int, total: Int, mistakes: List<String>, at: Long): Int {
         val o = subject(name, s)
         val lessons = o.optJSONArray("lessons") ?: JSONArray().also { o.put("lessons", it) }
+        o.put("count", o.optInt("count", lessons.length()) + 1)
         lessons.put(JSONObject().put("at", at).put("topic", topic).put("score", score).put("total", total).put("mistakes", JSONArray(mistakes.take(5))))
         while (lessons.length() > MAX_LESSONS) lessons.remove(0)
         var level = o.optInt("level", 1)
         if (total > 0 && score * 10 >= total * 8) level++ else if (total > 0 && score * 10 < total * 4) level--
-        level = level.coerceIn(1, 10)
+        level = level.coerceIn(1, s.maxLevel)
         o.put("level", level)
         file?.writeTextAtomic(root.toString())
         return level
@@ -183,10 +226,19 @@ object SchoolGenerator {
     const val SYSTEM = "Ти добрий вчитель для дитини, урок — голосом (дитина не бачить екрана). " +
         "Відповідай ЛИШЕ одним JSON-об'єктом без markdown."
 
-    fun prompt(s: Subject, level: Int, learner: String, history: List<String>): String = """
+    /** Кожен п'ятий урок — цілком повторення. */
+    fun isReview(lessonsDone: Int) = lessonsDone % 5 == 4
+
+    /** [review] — давніші теми для повторення: одне завдання, а коли [wholeReview] — весь урок. */
+    fun prompt(s: Subject, level: Int, learner: String, history: List<String>, review: List<String> = emptyList(), wholeReview: Boolean = false): String = """
         Склади короткий голосовий урок. Предмет: ${s.ua} (${s.about}).
         Учень: $learner. Рівень у цьому предметі: $level з 10 (1 — найпростіше; підбирай складність під рівень і вік).
         Останні уроки (не повторюй теми дослівно; помилки — відпрацюй ще раз інакше): ${history.joinToString(" | ").ifEmpty { "ще не було" }}.
+        ${when {
+            review.isEmpty() -> ""
+            wholeReview -> "Це урок-повторення: усі завдання — на вже пройдені теми, нового не додавай, питання інші, ніж були: ${review.joinToString(" | ")}. У topic — «Повторення» і що саме."
+            else -> "Перше завдання — повторення давнішої теми (питання інше, ніж було), одна на вибір: ${review.joinToString(" | ")}. Решта — нова тема."
+        }}
         Формат:
         {"topic":"коротка назва теми українською","intro":"1–2 речення українською, весело",
          "tasks":[{"q":"питання","lang":"${if (s == Subject.MATH_EN) "en" else "uk"}","answers":["усі правильні відповіді: число цифрами, словами${if (s == Subject.MATH_EN) " англійською" else ""}, синоніми"],
@@ -243,8 +295,10 @@ class SchoolLesson(
 
     suspend fun run() {
         val level = progress.level(name, subject)
-        io.say("Вигадую урок…")
-        val unit = generateJson(SchoolGenerator.SYSTEM, SchoolGenerator.prompt(subject, level, learner, progress.history(name, subject)))
+        val review = SchoolGenerator.isReview(progress.lessonsDone(name, subject))
+        io.say(if (review) "Сьогодні пригадаємо, що вже вчили. Вигадую завдання…" else "Вигадую урок…")
+        val unit = generateJson(SchoolGenerator.SYSTEM, SchoolGenerator.prompt(
+            subject, level, learner, progress.history(name, subject), progress.reviewTopics(name, subject, if (review) 5 else 3), review))
             ?.let { SchoolGenerator.parse(it) }
             ?: return io.say("Урок зараз скласти не вийшло. Спробуймо трохи згодом.")
         io.say("${subject.ua.replaceFirstChar { it.uppercase() }}: ${unit.topic}. ${unit.intro}")
@@ -315,7 +369,8 @@ enum class LessonKind(val code: String, val ua: String, val defaultWeight: Int, 
     LOGIC("logic", "логічні задачки", 3, Subject.LOGIC),
     WORLD("world", "урок про природу й навколишній світ", 2, Subject.WORLD),
     HISTORY("history", "урок історії", 2, Subject.HISTORY),
-    MATH_EN("math_en", "математику англійською", 2, Subject.MATH_EN);
+    MATH_EN("math_en", "математику англійською", 2, Subject.MATH_EN),
+    MUSIC("music", "урок музики на синтезаторі", 3, Subject.MUSIC);
 
     companion object {
         fun of(subject: Subject) = entries.first { it.subject == subject }

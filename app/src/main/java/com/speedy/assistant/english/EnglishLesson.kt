@@ -31,6 +31,7 @@ class EnglishLesson(
     private val generate: (suspend (Level, List<String>) -> Pair<org.json.JSONObject, Unit>?)? = null,
     /** Дитина за обличчям чи словами (true), дорослий (false), невідомо (null). */
     private val child: Boolean? = null,
+    private val random: kotlin.random.Random = kotlin.random.Random,
 ) {
     private var stopped = false
     /** Підсумок уроку (для логу). */
@@ -47,6 +48,10 @@ class EnglishLesson(
         val units = curriculum.units(level) + extra?.units(level).orEmpty()
         val index = progress.unitIndex(name, level)
         val unit = units.getOrNull(index) ?: newUnit(level, units)
+        // Через урок — розминка з пройденої теми, кожен п'ятий — із двох; нової теми немає — теж повторюємо.
+        val passed = units.take(index)
+        val warmUp = when { passed.isEmpty() -> 0; index % 5 == 0 || unit == null -> 2; index % 2 == 0 -> 1; else -> 0 }
+        for (old in passed.shuffled(random).take(warmUp)) if (!stopped) review(old, kids)
 
         if (unit != null) {
             io.say("Урок ${index + 1}: ${unit.title}.")
@@ -54,10 +59,17 @@ class EnglishLesson(
             if (!stopped) repeatAfterMe(unit, kids)
             if (!stopped) dialogue(unit, kids)
         } else {
-            io.say("Нову тему зараз скласти не вийшло. Сьогодні повторимо слова.")
+            io.say("Нову тему зараз скласти не вийшло. Сьогодні лише повторимо пройдене.")
         }
         if (!stopped) words(level, kids)
         finish(level, unit, index, units.size)
+    }
+
+    /** Повторення пройденої теми: одна фраза й одне питання. */
+    private suspend fun review(unit: Unit, kids: Boolean) {
+        io.say("Пригадаємо тему «${unit.title}».")
+        repeatAfterMe(unit.copy(phrases = unit.phrases.shuffled(random).take(1)), kids)
+        if (!stopped) dialogue(unit.copy(dialogue = unit.dialogue.shuffled(random).take(1)), kids)
     }
 
     /** Вбудовані теми скінчились — Спіді складає нову під рівень учня (раз на рівень, потім з кешу). */

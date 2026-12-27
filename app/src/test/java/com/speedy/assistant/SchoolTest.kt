@@ -88,6 +88,51 @@ class SchoolTest {
     }
 
     @Test
+    fun passedTopicsReturn() {
+        val p = SchoolProgress(null)
+        assertEquals(emptyList<String>(), p.reviewTopics("Ліна", Subject.MATH, 3))
+        p.finish("Ліна", Subject.MATH, "Лічба", 5, 5, emptyList(), 1)
+        p.finish("Ліна", Subject.MATH, "Віднімання", 3, 5, listOf("5-2"), 2)
+        p.finish("Ліна", Subject.MATH, "Порівняння", 5, 5, emptyList(), 3)
+        // Де помилялись — першою; щойно пройдена — ні.
+        assertEquals(listOf("Віднімання (помилки: 5-2)", "Лічба"), p.reviewTopics("Ліна", Subject.MATH, 3))
+        assertEquals(listOf(4, 9, 14), (0..15).filter { SchoolGenerator.isReview(it) })
+        repeat(40) { p.finish("Ліна", Subject.MATH, "т$it", 5, 5, emptyList(), 4) }
+        assertEquals(43, p.lessonsDone("Ліна", Subject.MATH)) // хоч зберігаються лише 30
+        fun prompt(review: List<String>, whole: Boolean) = SchoolGenerator.prompt(Subject.MATH, 1, "дитина", emptyList(), review, whole)
+        assertTrue(prompt(listOf("Лічба"), false).contains("Перше завдання — повторення"))
+        assertTrue(prompt(listOf("Лічба"), true).contains("урок-повторення"))
+        assertFalse(prompt(emptyList(), true).contains("повторення"))
+    }
+
+    @Test
+    fun writingRepeatsEasierAndStaysAtTop() = kotlinx.coroutines.runBlocking {
+        val p = SchoolProgress(null)
+        val said = mutableListOf<String>()
+        val io = object : com.speedy.assistant.english.LessonIO {
+            override suspend fun say(uk: String) { said += uk }
+            override suspend fun sayEnglish(en: String) {}
+            override suspend fun listen(english: Boolean): com.speedy.assistant.english.Heard? = null
+            override suspend fun cheer() {}
+            override suspend fun oops() {}
+        }
+        val shown = mutableListOf<String>()
+        val tracer = object : com.speedy.assistant.school.Tracer {
+            override suspend fun trace(target: String, idleMs: Long): Boolean { shown += target; return true }
+            override fun hide() {}
+        }
+        repeat(6) { n -> // і на найвищому рівні урок закінчується без помилки
+            shown.clear()
+            com.speedy.assistant.school.WritingLesson(io, tracer, p, "Ліна", now = { 1L }).run()
+            assertEquals(5, shown.size)
+            val easier = com.speedy.assistant.school.WritingLesson.LEVELS.take(minOf(n, 3)).flatten()
+            assertEquals(if (n == 0) 0 else 1, shown.count { it in easier })
+        }
+        assertEquals(4, p.level("Ліна", Subject.WRITING))
+        assertEquals(5, said.count { "пригадаймо" in it })
+    }
+
+    @Test
     fun factReactionsGoToProfile() {
         assertEquals(Facts.Reaction.LIKED, Facts.reaction("ого, не знав!"))
         assertEquals(Facts.Reaction.DISLIKED, Facts.reaction("не цікаво"))

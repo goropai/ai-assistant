@@ -14,7 +14,7 @@ interface Tracer {
 
 /**
  * Урок письма (без моделі): 5 обрисів за рівнем — 1: фігури, 2: цифри, 3: великі літери, 4: малі літери.
- * Обвела — похвала; двічі поспіль не торкалась — кінець. Рівень росте від 80 % обведених.
+ * Останній обрис — повторення з простіших рівнів (спершу те, що не вдалось). Обвела — похвала; двічі поспіль не торкалась — кінець. Рівень росте від 80 % обведених.
  */
 class WritingLesson(
     private val io: LessonIO,
@@ -30,7 +30,9 @@ class WritingLesson(
     suspend fun run() {
         val level = progress.level(name, Subject.WRITING).coerceIn(1, LEVELS.size)
         val pool = LEVELS[level - 1]
-        val items = pool.shuffled(random).take(ITEMS)
+        val easier = LEVELS.take(level - 1).flatten()
+        val old = (progress.recentMistakes(name, Subject.WRITING).filter { it in easier } + easier.shuffled(random)).firstOrNull()
+        val items = pool.shuffled(random).take(if (old == null) ITEMS else ITEMS - 1) + listOfNotNull(old)
         io.say(INTRO[level - 1])
         var done = 0
         var total = 0
@@ -38,7 +40,7 @@ class WritingLesson(
         val missed = mutableListOf<String>()
         try {
             for (item in items) {
-                io.say(ask(item))
+                io.say(if (item == old) "А тепер пригадаймо! ${ask(item)}" else ask(item))
                 total++
                 if (tracer.trace(item, IDLE_MS)) {
                     done++

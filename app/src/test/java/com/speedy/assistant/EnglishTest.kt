@@ -199,6 +199,32 @@ class EnglishTest {
     }
 
         @Test
+    fun passedUnitsAreReviewed() = runBlocking {
+        val titles = curriculum.units(Level.KIDS).map { it.title }
+        fun reviewed(index: Int): List<String> = runBlocking {
+            val progress = EnglishProgress(null)
+            progress.setLevel("Ліна", Level.KIDS)
+            if (index > 0) progress.completeUnit("Ліна", Level.KIDS, index - 1)
+            val said = mutableListOf<String>()
+            val io = object : LessonIO {
+                override suspend fun say(uk: String) { said += uk }
+                override suspend fun sayEnglish(en: String) {}
+                override suspend fun listen(english: Boolean) = Heard(listOf("hello"))
+                override suspend fun cheer() {}
+                override suspend fun oops() {}
+            }
+            EnglishLesson(vocab, curriculum, progress, io, "Ліна", now = { 0L }, child = true).run()
+            said.filter { it.startsWith("Пригадаємо тему") }.map { it.substringAfter('«').substringBefore('»') }
+        }
+        assertEquals(0, reviewed(0).size)
+        assertEquals(0, reviewed(1).size)
+        val two = reviewed(2)
+        assertEquals(1, two.size)
+        assertTrue(two.single() in titles.take(2))
+        assertEquals(2, reviewed(titles.size).size) // теми скінчились — повторюємо
+    }
+
+    @Test
     fun levelAdvice() {
         val p = EnglishProgress(null).apply { setLevel("Тарас", Level.A1) }
         repeat(3) { p.finishLesson("Тарас", EnglishProgress.Lesson(it * day, 10, 10, 4)) }

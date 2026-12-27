@@ -141,6 +141,8 @@ class Assistant(
     private val lookJson: suspend (system: String, prompt: String, jpeg: ByteArray) -> String? = { _, _, _ -> null },
     /** Екран для уроку письма (обвести пальцем обрис); null — немає. */
     private val tracer: com.speedy.assistant.school.Tracer? = null,
+    /** Екран, звук і "вухо" для уроку музики; null — немає. */
+    private val musicDesk: com.speedy.assistant.school.MusicDesk? = null,
     /** Чищення зубів: екран із зубами й зірочки (files/brushing.json). */
     private val brushScreen: com.speedy.assistant.brushing.BrushScreen? = null,
     private val brushStars: com.speedy.assistant.brushing.BrushStars? = null,
@@ -284,7 +286,11 @@ class Assistant(
     private suspend fun offerLesson(name: String) {
         // Письмо — пальцем по екрану: не на колісній платформі (і лише якщо є екран для обведення).
         val onPlatform = kotlinx.coroutines.withTimeoutOrNull(PLATFORM_CHECK_MS) { robot.status() } != null
-        val exclude = if (onPlatform || tracer == null) setOf(com.speedy.assistant.school.LessonKind.WRITING) else emptySet()
+        // Музика — біля синтезатора, тож теж не на платформі.
+        val exclude = setOfNotNull(
+            com.speedy.assistant.school.LessonKind.WRITING.takeIf { onPlatform || tracer == null },
+            com.speedy.assistant.school.LessonKind.MUSIC.takeIf { onPlatform || musicDesk == null },
+        )
         val offers = com.speedy.assistant.school.LessonOffers.choose(
             com.speedy.assistant.school.LessonKind.weights(settings?.lessonWeights), exclude,
         )
@@ -957,6 +963,7 @@ class Assistant(
             false -> return if (guard?.on == true) requestDisarm() else say("Я зараз не вартую.")
             null -> {}
         }
+        if (com.speedy.assistant.school.MusicCommands.isProgress(command)) return musicProgress(command)
         com.speedy.assistant.school.SchoolCommands.parse(command)?.let { return schoolLesson(it, command) }
         com.speedy.assistant.brushing.BrushCommands.parse(command)?.let { return brushing(it, command) }
         // "Де мої окуляри?" — з пам'яті речей; "забудь, що де лежить" — до FORGET_THAT (той узяв би це за спогад).
@@ -1332,6 +1339,7 @@ class Assistant(
         com.speedy.assistant.night.NightCommands.parse(command)?.let { handleNight(it); return true }
         // Сторож: модель може лише ввімкнути (вимкнути — знайоме обличчя чи PIN, тобто людина).
         if (com.speedy.assistant.guard.GuardCommands.parse(command) == true) { armGuard(); return true }
+        if (com.speedy.assistant.school.MusicCommands.isProgress(command)) { musicProgress(command); return true }
         com.speedy.assistant.school.SchoolCommands.parse(command)?.let { schoolLesson(it, command); return true }
         com.speedy.assistant.brushing.BrushCommands.parse(command)?.let { brushing(it, command); return true }
         if (com.speedy.assistant.news.News.isRequest(command)) { newsDigest(); return true }
@@ -1493,6 +1501,7 @@ class Assistant(
     private suspend fun schoolLesson(subject: com.speedy.assistant.school.Subject, command: String = "") {
         val progress = school ?: return say("Я поки не вмію проводити такі уроки.")
         if (subject == com.speedy.assistant.school.Subject.WRITING) return writingLesson(progress, command)
+        if (subject == com.speedy.assistant.school.Subject.MUSIC) return musicLesson(progress, command)
         if (!isOnline()) return say("Для уроку потрібен інтернет: завдання я складаю разом із моделлю.")
         val name = learnerFor(command)
         greetLearner(name)
@@ -1744,6 +1753,53 @@ class Assistant(
         }
         Log.i(TAG, "урок письма завершено ($name): ${lesson.result}")
         face.setMood(Mood.HAPPY)
+    }
+
+    /** Урок музики: грати на синтезаторі (чує мікрофоном) чи на екрані; курс — без інтернету, далі складає модель. */
+    private suspend fun musicLesson(progress: com.speedy.assistant.school.SchoolProgress, command: String) {
+        val screen = musicDesk ?: return say("На цьому екрані я не вмію вчити музики.")
+        val name = learnerFor(command)
+        greetLearner(name)
+        val subject = com.speedy.assistant.school.Subject.MUSIC
+        Log.i(TAG, "урок музики: $name, рівень ${progress.level(name, subject)}")
+        inConversation = false
+        // Поки дитина грає чи звучить приклад — мовчання нормальне.
+        val desk = object : com.speedy.assistant.school.MusicDesk by screen {
+            override suspend fun next(idleMs: Long) = awaitingHuman { screen.next(idleMs) }
+            override suspend fun play(notes: List<com.speedy.assistant.school.MusicNote>, beatMs: Int, visible: Boolean) =
+                awaitingHuman { screen.play(notes, beatMs, visible) }
+        }
+        val learner = listOfNotNull(name.takeIf { it != "гість" }, profiles?.summary(name, System.currentTimeMillis())?.takeIf { it.isNotBlank() })
+            .joinToString("; ").ifEmpty { "дитина" }
+        val lesson = com.speedy.assistant.school.MusicLesson(
+            lessonIO(), desk, progress, name,
+            generate = { spec ->
+                val generator = com.speedy.assistant.school.MusicGenerator
+                val text = if (isOnline()) generateJson(generator.SYSTEM,
+                    generator.prompt(spec, learner, progress.history(name, subject), progress.recentMistakes(name, subject))) else null
+                text?.let { generator.parse(it, spec) }.also { Log.i(TAG, "урок музики ${spec.k} понад курс: ${it?.topic ?: "складаю сама"}") }
+            },
+            now = { System.currentTimeMillis() },
+        )
+        val start = System.currentTimeMillis()
+        try {
+            lesson.run()
+        } finally {
+            screen.stopEar()
+            screen.hide()
+            // І коли зупинили дотиком: час однаково пройшов.
+            if (profiles?.age(name) == com.speedy.assistant.people.Profiles.Age.CHILD || childSpeaking()) {
+                childLimit?.add(name, System.currentTimeMillis() - start, System.currentTimeMillis())
+            }
+        }
+        Log.i(TAG, "урок музики завершено ($name, рівень ${progress.level(name, subject)}): ${lesson.result}")
+        face.setMood(Mood.HAPPY)
+    }
+
+    private suspend fun musicProgress(command: String) {
+        val progress = school ?: return say("Я поки не вмію проводити такі уроки.")
+        face.setMood(Mood.HAPPY)
+        say(com.speedy.assistant.school.MusicLesson.describe(progress, learnerFor(command)))
     }
 
     /** Відповідь на уроці: слухаємо одразу (без "Спіді") потрібною мовою, до 9 с. */

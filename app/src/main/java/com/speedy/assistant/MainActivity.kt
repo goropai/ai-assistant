@@ -190,6 +190,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(android.widget.FrameLayout(this).apply {
             addView(face, android.widget.FrameLayout.LayoutParams(-1, -1))
             addView(traceView.apply { visibility = View.GONE }, android.widget.FrameLayout.LayoutParams(-1, -1))
+            addView(musicView.apply { visibility = View.GONE }, android.widget.FrameLayout.LayoutParams(-1, -1))
             // Чищення зубів: дотиків не перехоплює — дотик до обличчя, як завжди, зупиняє.
             addView(brushView.apply { visibility = View.GONE }, android.widget.FrameLayout.LayoutParams(-1, -1))
         })
@@ -347,6 +348,7 @@ class MainActivity : AppCompatActivity() {
             },
             personInPhoto = { jpeg -> presence?.personIn(jpeg) },
             tracer = tracer,
+            musicDesk = com.speedy.assistant.face.ScreenMusicDesk(this, face, musicView, lifecycleScope),
             brushScreen = brushScreen,
             brushStars = com.speedy.assistant.brushing.BrushStars(
                 read = { java.io.File(filesDir, "brushing.json").takeIf { it.exists() }?.readText() },
@@ -624,6 +626,7 @@ class MainActivity : AppCompatActivity() {
     private var nightMode = false
 
     private val traceView by lazy { com.speedy.assistant.face.TraceView(this) }
+    private val musicView by lazy { com.speedy.assistant.face.MusicView(this) }
     private val brushView by lazy { com.speedy.assistant.face.BrushView(this) }
 
     /** Чищення зубів: зуби з мікробиками над маленькими очима. */
